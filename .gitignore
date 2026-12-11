@@ -1,0 +1,8 @@
+﻿node_modules/
+coverage/
+.forge/
+.idea/
+.vscode/
+# Vendor rules files from the Forge templates are not part of this project.
+AGENTS.md
+**/AGENTS.md
