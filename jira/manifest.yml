@@ -1,0 +1,184 @@
+modules:
+  # Context Half-Life on the Jira issue: linked pull requests, why their context expired, and
+  # the release candidates (fix versions) the issue belongs to.
+  jira:issuePanel:
+    - key: context-half-life-panel
+      resource: issue-panel
+      resolver:
+        function: panel-resolver
+      render: native
+      title: Context Half-Life
+      icon: resource:icons;icon.svg
+
+  # Pairing with the Bitbucket app and the base half-life. Jira administrators only.
+  jira:adminPage:
+    - key: context-decay-settings
+      resource: admin-page
+      resolver:
+        function: admin-resolver
+      render: native
+      title: Context Decay settings
+
+  # Signed messages from the Bitbucket app (pull request snapshots, pairing ping).
+  webtrigger:
+    - key: bitbucket-inbound
+      function: inbound-fn
+      response:
+        type: dynamic
+
+  # Freshness keeps falling with time even when nothing happens on the pull request.
+  scheduledTrigger:
+    - key: context-decay-hourly
+      function: hourly-recompute
+      interval: hour
+
+  rovo:agent:
+    - key: context-decay-agent
+      name: Context Decay Agent
+      description: Explains how fresh the context behind a pull request's approval
+        still is, and why it expired.
+      prompt: resource:agent-prompts;prompt.txt
+      conversationStarters:
+        - Why did this PR's context expire?
+        - What is about to go stale in my project?
+        - How fresh is the approval on this pull request?
+      actions:
+        - get-context-half-life
+        - explain-context-expiry
+        - list-expiring-context
+
+  rovo:mcp:
+    - key: context-decay-mcp
+      name: Context Decay MCP
+      tools:
+        - get-context-half-life
+        - explain-context-expiry
+        - list-expiring-context
+
+  action:
+    - key: get-context-half-life
+      name: Get context half-life
+      function: half-life-fn
+      actionVerb: GET
+      description: Get the context half-life of a pull request, or of every pull
+        request linked to a Jira issue - freshness, hours left and the reasons
+        it expired.
+      inputs:
+        issueKey:
+          title: Jira issue key
+          type: string
+          required: false
+          description: A Jira issue key such as PAY-12. Use this or repository with prId.
+        repository:
+          title: Bitbucket repository
+          type: string
+          required: false
+          description: The repository as workspace/repository, for example
+            acme/payments-api.
+        prId:
+          title: Pull request number
+          type: string
+          required: false
+          description: The pull request number in that repository, for example 42.
+    - key: explain-context-expiry
+      name: Explain context expiry
+      function: explain-expiry-fn
+      actionVerb: GET
+      description: Explain why a pull request's context expired or is decaying - the
+        events after the approval, the factors and the evidence timeline.
+      inputs:
+        issueKey:
+          title: Jira issue key
+          type: string
+          required: false
+          description: A Jira issue key such as PAY-12. Use this or repository with prId.
+        repository:
+          title: Bitbucket repository
+          type: string
+          required: false
+          description: The repository as workspace/repository, for example
+            acme/payments-api.
+        prId:
+          title: Pull request number
+          type: string
+          required: false
+          description: The pull request number in that repository, for example 42.
+    - key: list-expiring-context
+      name: List expiring context
+      function: list-expiring-fn
+      actionVerb: GET
+      description: List the pull requests of a Jira project whose context expired or
+        expires within a number of hours.
+      inputs:
+        projectKey:
+          title: Jira project key
+          type: string
+          required: true
+          description: A Jira project key such as PAY.
+        withinHours:
+          title: Within hours
+          type: number
+          required: false
+          description: Include pull requests that expire within this many hours. Defaults
+            to 24.
+
+  function:
+    - key: panel-resolver
+      handler: index.panelHandler
+    - key: admin-resolver
+      handler: index.adminHandler
+    - key: inbound-fn
+      handler: index.bitbucketInbound
+    - key: hourly-recompute
+      handler: index.hourlyRecompute
+      timeoutSeconds: 60
+    - key: half-life-fn
+      handler: index.getContextHalfLife
+    - key: explain-expiry-fn
+      handler: index.explainContextExpiry
+    - key: list-expiring-fn
+      handler: index.listExpiringContext
+
+resources:
+  - key: issue-panel
+    path: src/frontend/issue-panel.jsx
+  - key: admin-page
+    path: src/frontend/admin.jsx
+  - key: icons
+    path: icons
+  - key: agent-prompts
+    path: resources/agent
+
+app:
+  runtime:
+    name: nodejs24.x
+    memoryMB: 256
+    architecture: arm64
+  compatibility:
+    jira:
+      required: true
+    confluence:
+      required: false
+  rovo:
+    tag: decay
+    description: Context half-life of pull request approvals
+    keywords:
+      - pull-request
+      - approval
+      - half-life
+      - stale
+  id: ari:cloud:ecosystem::app/b6444f23-bf83-4a92-b2d3-229a8ab8f0e9
+
+permissions:
+  scopes:
+    - read:jira-work
+    - write:jira-work
+    - read:jira-user
+    - read:page:confluence
+    - read:confluence-content.all
+    - search:confluence
+    - storage:app
+  external:
+    fetch:
+      backend:
+        - address: "f9df384d-03a5-4485-8242-12ece475edb6.hello.atlassian-dev.net"
