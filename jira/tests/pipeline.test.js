@@ -45,7 +45,8 @@ function deps(now, overrides = {}) {
 test('a snapshot is stored, computed, synced to Bitbucket, and the expiry noticed in Jira and Bitbucket', async () => {
   const run = deps(at(24));
   const record = await processSnapshot(message(), run.deps);
-  assert.equal(record.key, 'pr:{w}:{r}:12');
+  // UUID braces are dropped: Forge storage refuses them in keys.
+  assert.equal(record.key, 'pr:w:r:12');
   assert.equal(record.result.status, 'expired');
   assert.equal(record.result.invalidations[0].code, 'SPEC_UPDATED');
   assert.deepEqual(run.sent.map((msg) => msg.type), ['pr-state', 'pr-note']);

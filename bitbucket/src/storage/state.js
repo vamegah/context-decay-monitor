@@ -1,6 +1,7 @@
 /**
  * Storage of the Bitbucket app (Forge Key-Value Storage, app storage).
  *
+ *   (UUID braces are dropped from every key, see storageKey)
  *   open:<repoUuid>     open pull requests of a repository: { id, workspaceUuid, destinationBranch, sourceCommit }
  *   repos               repositories with open pull requests: [{ workspaceUuid, repoUuid }]
  *   state:<prKey>       the half-life the Jira app last computed (for the PR card)
@@ -16,11 +17,23 @@ import { MAX_OPEN_PER_REPO } from '../config.js';
 import { prKey } from '../shared/protocol.js';
 
 export const SECRET_KEY = 'pairing-secret';
+/**
+ * Make a Forge storage key from parts. Forge KVS keys may only contain letters, digits, spaces
+ * and : . _ - # (pattern ^(?!\s+$)[a-zA-Z0-9:._\s-#]+$). Bitbucket UUIDs come in braces
+ * ("{...}") and repository references contain "/", which Forge refuses with INVALID_KEY (seen
+ * live 2026-12-12), so braces are dropped and any other character becomes "_".
+ * @param {...(string|number)} parts
+ * @returns {string}
+ */
+export function storageKey(...parts) {
+  return parts.map((part) => String(part).replace(/[{}]/g, '').replace(/[^a-zA-Z0-9:._\s#-]/g, '_')).join(':');
+}
+
 const REPOS = 'repos';
 
 /** Remember (or forget, when closed) an open pull request. */
 export async function trackPullRequest({ workspaceUuid, repoUuid, id, state, destinationBranch, sourceCommit }, { store = kvs } = {}) {
-  const key = `open:${repoUuid}`;
+  const key = storageKey('open', repoUuid);
   const list = ((await store.get(key)) || []).filter((entry) => entry.id !== Number(id));
   const open = String(state || 'OPEN').toUpperCase() === 'OPEN';
   if (open) list.push({ id: Number(id), workspaceUuid, destinationBranch: destinationBranch || null, sourceCommit: sourceCommit || null });
@@ -33,7 +46,7 @@ export async function trackPullRequest({ workspaceUuid, repoUuid, id, state, des
 
 /** Open pull requests of a repository. */
 export async function openPullRequests(repoUuid, { store = kvs } = {}) {
-  return (await store.get(`open:${repoUuid}`)) || [];
+  return (await store.get(storageKey('open', repoUuid))) || [];
 }
 
 /** All repositories with open pull requests. */
@@ -43,20 +56,24 @@ export async function trackedRepositories({ store = kvs } = {}) {
 
 /** The last state from the Jira app. */
 export async function saveState(pr, state, { store = kvs } = {}) {
-  await store.set(`state:${prKey(pr)}`, { ...state, receivedAt: new Date().toISOString() });
+  prKey(pr);
+  await store.set(storageKey('state', pr.workspaceUuid, pr.repoUuid, pr.id), { ...state, receivedAt: new Date().toISOString() });
 }
 
 export async function getState(pr, { store = kvs } = {}) {
-  return (await store.get(`state:${prKey(pr)}`)) || null;
+  prKey(pr);
+  return (await store.get(storageKey('state', pr.workspaceUuid, pr.repoUuid, pr.id))) || null;
 }
 
 /** Note keys already posted, so the same expiry is never noted twice. */
 export async function notePosted(pr, noteKey, { store = kvs } = {}) {
-  return ((await store.get(`notes:${prKey(pr)}`)) || []).includes(noteKey);
+  prKey(pr);
+  return ((await store.get(storageKey('notes', pr.workspaceUuid, pr.repoUuid, pr.id))) || []).includes(noteKey);
 }
 
 export async function rememberNote(pr, noteKey, { store = kvs } = {}) {
-  const key = `notes:${prKey(pr)}`;
+  prKey(pr);
+  const key = storageKey('notes', pr.workspaceUuid, pr.repoUuid, pr.id);
   const list = (await store.get(key)) || [];
   await store.set(key, [...list, noteKey].slice(-50));
 }

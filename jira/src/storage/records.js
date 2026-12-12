@@ -2,8 +2,8 @@
  * Storage for pull request records, in Forge Key-Value Storage (app storage).
  *
  * Keys:
- *   pr:<workspaceUuid>:<repoUuid>:<id>   one record per pull request (see saveRecord)
- *   ref:<workspace>/<repo>#<id>          maps a readable reference to the record key (lookups by slug)
+ *   pr:<workspaceUuid>:<repoUuid>:<id>   one record per pull request (UUID braces dropped, see storageKey)
+ *   ref:<workspace>:<repo>#<id>          maps a readable reference to the record key (lookups by slug)
  *   issue:<ISSUE-KEY>                    list of record keys linked to that Jira issue
  *   open-index                           list of record keys of open pull requests (hourly recompute)
  *   open-cursor                          where the hourly recompute continues next time
@@ -25,14 +25,28 @@ const CONFIG_KEY = 'config';
 const OPEN_INDEX = 'open-index';
 const OPEN_CURSOR = 'open-cursor';
 
-/** The record key for a pull request identity. */
-export function recordKey(pr) {
-  return `pr:${prKey(pr)}`;
+
+/**
+ * Make a Forge storage key from parts. Forge KVS keys may only contain letters, digits, spaces
+ * and : . _ - # (pattern ^(?!\s+$)[a-zA-Z0-9:._\s-#]+$). Bitbucket UUIDs come in braces
+ * ("{...}") and repository references contain "/", which Forge refuses with INVALID_KEY (seen
+ * live 2026-12-12), so braces are dropped and any other character becomes "_".
+ * @param {...(string|number)} parts
+ * @returns {string}
+ */
+export function storageKey(...parts) {
+  return parts.map((part) => String(part).replace(/[{}]/g, '').replace(/[^a-zA-Z0-9:._\s#-]/g, '_')).join(':');
 }
 
-/** The readable reference key, "ref:workspace/repo#12" (lower-cased slugs). */
+/** The record key for a pull request identity. prKey checks the identity first. */
+export function recordKey(pr) {
+  prKey(pr);
+  return storageKey('pr', pr.workspaceUuid, pr.repoUuid, pr.id);
+}
+
+/** The readable reference key, "ref:workspace:repo#12" (lower-cased slugs). */
 export function refKey(workspaceSlug, repoSlug, id) {
-  return `ref:${String(workspaceSlug).toLowerCase()}/${String(repoSlug).toLowerCase()}#${id}`;
+  return storageKey('ref', String(workspaceSlug).toLowerCase(), `${String(repoSlug).toLowerCase()}#${id}`);
 }
 
 /**
@@ -63,7 +77,7 @@ export async function saveRecord(record, { store = kvs } = {}) {
   const options = closed ? { ttl: { value: CLOSED_RECORD_TTL_DAYS, unit: 'DAYS' } } : undefined;
   await (options ? store.set(record.key, record, options) : store.set(record.key, record));
   await store.set(refKey(record.pr.workspaceSlug || record.pr.workspaceUuid, record.pr.repoSlug || record.pr.repoUuid, record.pr.id), record.key, options);
-  for (const issueKey of record.issueKeys || []) await addToList(store, `issue:${issueKey}`, record.key);
+  for (const issueKey of record.issueKeys || []) await addToList(store, storageKey('issue', issueKey), record.key);
   if (closed) await removeFromList(store, OPEN_INDEX, record.key);
   else await addToList(store, OPEN_INDEX, record.key);
 }
@@ -82,7 +96,7 @@ export async function findRecordByRef(workspaceSlug, repoSlug, id, { store = kvs
 
 /** All records linked to a Jira issue. */
 export async function recordsForIssue(issueKey, { store = kvs } = {}) {
-  const keys = (await store.get(`issue:${String(issueKey).toUpperCase()}`)) || [];
+  const keys = (await store.get(storageKey('issue', String(issueKey).toUpperCase()))) || [];
   const records = [];
   for (const key of keys) {
     const record = await getRecord(key, { store });

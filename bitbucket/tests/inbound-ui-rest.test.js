@@ -20,13 +20,18 @@ const WS = '{11111111-1111-1111-1111-111111111111}';
 const REPO = '{22222222-2222-2222-2222-222222222222}';
 const toRequest = ({ body, headers }) => ({ method: 'POST', body, headers: Object.fromEntries(Object.entries(headers).map(([key, value]) => [key.toLowerCase(), [value]])) });
 
+const KEY_PATTERN = /^(?!\s+$)[a-zA-Z0-9:._\s#-]+$/;
+function checkKey(key) {
+  if (!KEY_PATTERN.test(key)) throw Object.assign(new Error(`Field 'key' must match pattern (got "${key}")`), { code: 'INVALID_KEY' });
+}
+
 function fakeStore() {
   const data = new Map();
   const secrets = new Map();
   return {
     data,
-    async get(key) { return data.has(key) ? structuredClone(data.get(key)) : undefined; },
-    async set(key, value) { data.set(key, structuredClone(value)); },
+    async get(key) { checkKey(key); return data.has(key) ? structuredClone(data.get(key)) : undefined; },
+    async set(key, value) { checkKey(key); data.set(key, structuredClone(value)); },
     async getSecret(key) { return secrets.get(key); },
     async setSecret(key, value) { secrets.set(key, value); }
   };
@@ -138,11 +143,13 @@ async function withFakeApi(handler, run) {
 }
 const reply = (status, body) => ({ status, ok: status >= 200 && status < 300, text: async () => JSON.stringify(body) });
 
-test('REST: pages are followed with page=N, ids are checked, and the comment is the only write', async () => {
+test('REST: pages follow the page token of the next link, ids are checked, and the comment is the only write', async () => {
   await withFakeApi((path) => {
     if (path.includes('/commits/main')) return reply(200, { values: [{ hash: 'm1' }, { hash: 'm2' }], next: 'more' });
-    if (path.includes('/commits?') && path.includes('page=1')) return reply(200, { values: [{ hash: 'a' }], next: 'https://api.bitbucket.org/2.0/...' });
-    if (path.includes('/commits?')) return reply(200, { values: [{ hash: 'b' }] });
+    // Pull request commits use an opaque cursor in the next link; page=1 would be refused.
+    if (path.includes('/commits?') && !path.includes('page=')) return reply(200, { values: [{ hash: 'a' }], next: 'https://api.bitbucket.org/2.0/repositories/x/y/pullrequests/12/commits?pagelen=50&page=Zm9vYmFy' });
+    if (path.includes('/commits?') && path.includes('page=Zm9vYmFy')) return reply(200, { values: [{ hash: 'b' }] });
+    if (path.includes('/commits?')) return reply(400, { error: { message: 'Invalid page' } });
     if (path.includes('/diffstat/')) return reply(200, { values: [{ new: { path: 'package.json' }, old: { path: 'package.json' } }, { new: null, old: { path: 'old.txt' } }] });
     if (path.includes('/members/')) return reply(path.includes('gone') ? 404 : 200, {});
     if (path.includes('/permissions')) return reply(200, { values: [{ permission: 'owner' }] });
@@ -150,7 +157,8 @@ test('REST: pages are followed with page=N, ids are checked, and the comment is 
   }, async (calls) => {
     assert.deepEqual((await getPullRequestCommits(WS, REPO, 12, 100)).values.map((commit) => commit.hash), ['a', 'b']);
     // `route` keeps the braces of a UUID; the URL parser percent-encodes them ({ -> %7B) when the request is sent.
-    assert.equal(calls[0].path, `/2.0/repositories/${WS}/${REPO}/pullrequests/12/commits?pagelen=50&page=1`);
+    assert.equal(calls[0].path, `/2.0/repositories/${WS}/${REPO}/pullrequests/12/commits?pagelen=50`);
+    assert.equal(calls[1].path, `/2.0/repositories/${WS}/${REPO}/pullrequests/12/commits?pagelen=50&page=Zm9vYmFy`);
     assert.equal(new URL(`https://api.bitbucket.org${calls[0].path}`).pathname.startsWith('/2.0/repositories/%7B1111'), true);
     assert.deepEqual((await getBranchCommits(WS, REPO, 'main', 1)).values.length, 1);
     assert.deepEqual(await getCommitFiles(WS, REPO, 'abc1234'), ['package.json', 'old.txt']);
@@ -209,7 +217,7 @@ test('REST: one pull request and its build statuses; a failed call carries the s
     assert.equal((await getPullRequest(WS, REPO, 12)).id, 12);
     assert.deepEqual((await getPullRequestStatuses(WS, REPO, 12, 50)).values, [{ key: 'ci' }]);
     await assert.rejects(getPullRequest(WS, REPO, 404), (error) => error.status === 404 && /Pull request 404 failed \(404\)/.test(error.message));
-    assert.match(calls[1].path, /\/statuses\?pagelen=50&page=1$/);
+    assert.match(calls[1].path, /\/statuses\?pagelen=50$/);
   });
 });
 
@@ -235,4 +243,14 @@ test('the resolvers answer with a message instead of crashing', async () => {
   assert.equal(card.available, false);
   const settings = await handlers.settingsHandler({ call: { functionKey: 'getSettings', payload: {} }, context: {} });
   assert.match(settings.error, /Only workspace admins/);
+});
+
+test('every storage key is valid for Forge, with the braced UUIDs Bitbucket sends', async () => {
+  const store = fakeStore();
+  await trackPullRequest({ workspaceUuid: WS, repoUuid: REPO, id: 3, state: 'OPEN', destinationBranch: 'main', sourceCommit: 'a' }, { store });
+  await saveState(pr, { status: 'fresh' }, { store });
+  await rememberNote(pr, 'SPEC_UPDATED@2026-12-12T10:00:00Z', { store });
+  assert.equal((await getState(pr, { store })).status, 'fresh');
+  for (const key of store.data.keys()) assert.match(key, /^[a-zA-Z0-9:._\s#-]+$/, key);
+  assert.ok(store.data.has('state:11111111-1111-1111-1111-111111111111:22222222-2222-2222-2222-222222222222:12'));
 });

@@ -19,17 +19,17 @@ test('records are indexed by issue, by readable reference and in the open index;
   await saveRecord({ key: recordKey(pr(2)), pr: pr(2), issueKeys: ['PAY-1', 'PAY-2'] }, { store });
   assert.deepEqual((await recordsForIssue('pay-1', { store })).map((entry) => entry.pr.id), [1, 2]);
   assert.equal((await findRecordByRef('acme', 'pay', 2, { store })).pr.id, 2);
-  assert.deepEqual(await openRecordKeys({ store }), ['pr:{w}:{r}:1', 'pr:{w}:{r}:2']);
+  assert.deepEqual(await openRecordKeys({ store }), ['pr:w:r:1', 'pr:w:r:2']);
   await saveRecord({ key: recordKey(pr(1)), pr: pr(1, 'MERGED'), issueKeys: ['PAY-1'] }, { store });
-  assert.deepEqual(await openRecordKeys({ store }), ['pr:{w}:{r}:2']);
-  assert.deepEqual(store.options.get('pr:{w}:{r}:1'), { ttl: { value: 30, unit: 'DAYS' } });
+  assert.deepEqual(await openRecordKeys({ store }), ['pr:w:r:2']);
+  assert.deepEqual(store.options.get('pr:w:r:1'), { ttl: { value: 30, unit: 'DAYS' } });
 });
 
 test('the hourly batch rotates through the open index', async () => {
   const store = fakeKvs();
   for (const id of [1, 2, 3]) await saveRecord({ key: recordKey(pr(id)), pr: pr(id), issueKeys: [] }, { store });
-  assert.deepEqual(await nextOpenBatch(2, { store }), ['pr:{w}:{r}:1', 'pr:{w}:{r}:2']);
-  assert.deepEqual(await nextOpenBatch(2, { store }), ['pr:{w}:{r}:3', 'pr:{w}:{r}:1']);
+  assert.deepEqual(await nextOpenBatch(2, { store }), ['pr:w:r:1', 'pr:w:r:2']);
+  assert.deepEqual(await nextOpenBatch(2, { store }), ['pr:w:r:3', 'pr:w:r:1']);
 });
 
 test('the pairing secret is kept in secret storage', async () => {
@@ -139,4 +139,14 @@ test('settings are stored and read back; a key that is not a record reads as nul
   assert.equal(await getRecord('config', { store }), null);
   assert.equal(await findRecordByRef('acme', 'pay', 1, { store }), null);
   assert.deepEqual(await nextOpenBatch(5, { store }), []);
+});
+
+test('every key the app writes is a valid Forge storage key, even with braced UUIDs and slugs with dots', async () => {
+  const store = fakeKvs();
+  const real = { workspaceUuid: '{4c16a397-8e48-479c-8ca2-442e46c90570}', workspaceSlug: 'vamegah', repoUuid: '{15a31549-1cff-45dc-9d0d-310114c5038b}', repoSlug: 'context.decay-demo', id: 3, state: 'OPEN' };
+  await saveRecord({ key: recordKey(real), pr: real, issueKeys: ['MSD-23'] }, { store });
+  assert.equal(recordKey(real), 'pr:4c16a397-8e48-479c-8ca2-442e46c90570:15a31549-1cff-45dc-9d0d-310114c5038b:3');
+  assert.equal((await findRecordByRef('VAMEGAH', 'context.decay-demo', 3, { store })).pr.id, 3);
+  assert.equal((await recordsForIssue('MSD-23', { store })).length, 1);
+  for (const key of store.data.keys()) assert.match(key, /^[a-zA-Z0-9:._\s#-]+$/, key);
 });

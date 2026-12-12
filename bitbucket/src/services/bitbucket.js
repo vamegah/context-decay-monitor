@@ -37,20 +37,26 @@ function checkIds(...values) {
 }
 
 /**
- * Read a paged Bitbucket list up to `max` values. Bitbucket pages with `page=N`; a `next` link
- * in the answer means there is another page. (Following the `next` URL itself is not possible:
- * `route` would URL-encode its slashes.)
- * @param {(page: number) => Promise<Response>} request Makes the call for one page.
+ * Read a paged Bitbucket list up to `max` values. Each answer's `next` link carries a `page`
+ * value: a number on most lists, an opaque token on cursor lists such as pull request commits
+ * ("page=1" there answers 400 "Invalid page", seen live 2026-12-12). So the first call sends no
+ * page, and each next call sends exactly the `page` value from `next`. (The `next` URL itself
+ * cannot be called: `route` would URL-encode its slashes.)
+ * @param {(page: string|null) => Promise<Response>} request Makes the call for one page.
  * @param {number} max Most values.
  * @param {string} label
  * @returns {Promise<{values: object[], truncated: boolean}>}
  */
 async function paged(request, max, label) {
   const values = [];
-  for (let page = 1; page <= 20; page += 1) {
+  let page = null;
+  for (let calls = 0; calls < 20; calls += 1) {
     const data = await readJson(await request(page), label);
     values.push(...(data.values || []));
-    if (!data.next || values.length >= max) return { values: values.slice(0, max), truncated: Boolean(data.next) || values.length > max };
+    let next = null;
+    try { next = data.next ? new URL(data.next).searchParams.get('page') : null; } catch { next = null; }
+    if (!next || values.length >= max) return { values: values.slice(0, max), truncated: Boolean(data.next) || values.length > max };
+    page = next;
   }
   return { values: values.slice(0, max), truncated: true };
 }
@@ -65,26 +71,26 @@ export async function getPullRequest(workspace, repo, id) {
 /** The commits of a pull request, newest first. */
 export async function getPullRequestCommits(workspace, repo, id, max) {
   checkIds(workspace, repo);
-  return paged((page) => api.asApp().requestBitbucket(route`/2.0/repositories/${workspace}/${repo}/pullrequests/${String(id)}/commits?pagelen=50&page=${page}`, { headers: { Accept: 'application/json' } }), max, 'Pull request commits');
+  return paged((page) => api.asApp().requestBitbucket((page ? route`/2.0/repositories/${workspace}/${repo}/pullrequests/${String(id)}/commits?pagelen=50&page=${page}` : route`/2.0/repositories/${workspace}/${repo}/pullrequests/${String(id)}/commits?pagelen=50`), { headers: { Accept: 'application/json' } }), max, 'Pull request commits');
 }
 
 /** The build statuses of a pull request (its commits). */
 export async function getPullRequestStatuses(workspace, repo, id, max) {
   checkIds(workspace, repo);
-  return paged((page) => api.asApp().requestBitbucket(route`/2.0/repositories/${workspace}/${repo}/pullrequests/${String(id)}/statuses?pagelen=50&page=${page}`, { headers: { Accept: 'application/json' } }), max, 'Pull request build statuses');
+  return paged((page) => api.asApp().requestBitbucket((page ? route`/2.0/repositories/${workspace}/${repo}/pullrequests/${String(id)}/statuses?pagelen=50&page=${page}` : route`/2.0/repositories/${workspace}/${repo}/pullrequests/${String(id)}/statuses?pagelen=50`), { headers: { Accept: 'application/json' } }), max, 'Pull request build statuses');
 }
 
 /** The newest commits on a branch. */
 export async function getBranchCommits(workspace, repo, branch, max) {
   checkIds(workspace, repo);
-  return paged((page) => api.asApp().requestBitbucket(route`/2.0/repositories/${workspace}/${repo}/commits/${String(branch)}?pagelen=50&page=${page}`, { headers: { Accept: 'application/json' } }), max, `Commits of ${branch}`);
+  return paged((page) => api.asApp().requestBitbucket((page ? route`/2.0/repositories/${workspace}/${repo}/commits/${String(branch)}?pagelen=50&page=${page}` : route`/2.0/repositories/${workspace}/${repo}/commits/${String(branch)}?pagelen=50`), { headers: { Accept: 'application/json' } }), max, `Commits of ${branch}`);
 }
 
 /** The files a commit changed (against its first parent). */
 export async function getCommitFiles(workspace, repo, hash) {
   checkIds(workspace, repo);
   if (!/^[0-9a-f]{7,64}$/i.test(String(hash))) return [];
-  const { values } = await paged((page) => api.asApp().requestBitbucket(route`/2.0/repositories/${workspace}/${repo}/diffstat/${String(hash)}?pagelen=100&page=${page}`, { headers: { Accept: 'application/json' } }), 300, `Files of ${hash}`);
+  const { values } = await paged((page) => api.asApp().requestBitbucket((page ? route`/2.0/repositories/${workspace}/${repo}/diffstat/${String(hash)}?pagelen=100&page=${page}` : route`/2.0/repositories/${workspace}/${repo}/diffstat/${String(hash)}?pagelen=100`), { headers: { Accept: 'application/json' } }), 300, `Files of ${hash}`);
   return [...new Set(values.flatMap((entry) => [entry.new?.path, entry.old?.path]).filter(Boolean))];
 }
 
