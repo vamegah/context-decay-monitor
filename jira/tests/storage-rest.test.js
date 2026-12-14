@@ -97,6 +97,8 @@ test('the only Jira write is a comment, as ADF, as the app', async () => {
 test('Confluence: page ids from URLs, version history across pages, compare links, postmortem CQL', async () => {
   assert.equal(pageIdFromUrl('https://s.atlassian.net/wiki/spaces/ENG/pages/123/Title'), '123');
   assert.equal(pageIdFromUrl('https://example.com/x'), null);
+  assert.equal(pageIdFromUrl('https://s.atlassian.net/wiki/pages/viewpage.action?pageId=7569410'), '7569410');
+  assert.equal(pageIdFromUrl('https://s.atlassian.net/wiki/pages/viewpage.action?spaceKey=ENG&pageId=42'), '42');
   assert.equal(compareUrl('https://s.atlassian.net/wiki', '5', 7, 8), 'https://s.atlassian.net/wiki/pages/diffpagesbyversion.action?pageId=5&selectedPageVersions=7&selectedPageVersions=8');
   assert.equal(compareUrl('javascript:x', '5', 7, 8), null);
   let page = 0;

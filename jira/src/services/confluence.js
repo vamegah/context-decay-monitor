@@ -14,12 +14,17 @@ import { readJson } from './jira.js';
 
 /**
  * Pull a Confluence page id out of a URL such as
- * https://site.atlassian.net/wiki/spaces/ENG/pages/123456/Payments+API
+ * https://site.atlassian.net/wiki/spaces/ENG/pages/123456/Payments+API or
+ * https://site.atlassian.net/wiki/pages/viewpage.action?pageId=123456
  * @param {string} url
  * @returns {string|null}
  */
 export function pageIdFromUrl(url) {
-  const match = /\/wiki\/.*?\/pages\/(\d+)/.exec(String(url || ''));
+  const text = String(url || '');
+  // Jira's "Link Confluence page" stores .../wiki/pages/viewpage.action?pageId=123.
+  const query = /\/wiki\/[^?#]*\?(?:[^#]*&)?pageId=(\d+)/.exec(text);
+  if (query) return query[1];
+  const match = /\/wiki\/.*?\/pages\/(\d+)/.exec(text);
   return match ? match[1] : null;
 }
 
