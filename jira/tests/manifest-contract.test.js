@@ -91,3 +91,13 @@ test('the only product write in src/ is the Jira comment, and no code calls asAp
     assert.doesNotMatch(readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8'), /asApp\(/, file);
   }
 });
+
+test('Forge calls each action as handler(payload, context): the context never replaces the readers', async () => {
+  // A Forge-like context. If it reached the handler as `deps`, the call would fail with
+  // "deps.visibleIssueKeys is not a function" before any validation message.
+  const forgeContext = { principal: { accountId: 'x' }, installContext: 'ari:cloud:jira::site/1', cloudId: 'c' };
+  for (const name of ['getContextHalfLife', 'explainContextExpiry', 'listExpiringContext']) {
+    assert.equal(handlers[name].length, 1, `${name} takes the payload only`);
+    await assert.rejects(handlers[name]({ issueKey: 'not a key', projectKey: '' }, forgeContext), (error) => !/is not a function/.test(error.message), name);
+  }
+});
