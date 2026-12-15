@@ -1,0 +1,36 @@
+﻿# CI for both Forge apps. A pull request cannot be merged into main without the tests, the
+# coverage floor, lint and the runtime dependency audit passing in BOTH apps.
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [jira, bitbucket]
+    defaults:
+      run:
+        working-directory: ${{ matrix.app }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ${{ matrix.app }}/package-lock.json
+      - run: npm ci
+      - name: Tests with coverage floor
+        run: npm run test:coverage
+      - name: Tests, one process per file
+        run: npm run test:isolated
+      - name: Lint
+        run: npm run lint
+      # Moderate advisories under @forge/manifest remain (as in the other apps); high fails the build.
+      - name: Audit runtime dependencies
+        run: npm audit --omit=dev --audit-level=high

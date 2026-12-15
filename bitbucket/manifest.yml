@@ -1,0 +1,81 @@
+modules:
+  # Pull request, push and build events: each sends a fresh snapshot to the Jira app.
+  trigger:
+    - key: pull-request-events
+      function: on-event-fn
+      events:
+        - avi:bitbucket:created:pullrequest
+        - avi:bitbucket:updated:pullrequest
+        - avi:bitbucket:updated:pullrequest-reviewer-status
+        - avi:bitbucket:fulfilled:pullrequest
+        - avi:bitbucket:rejected:pullrequest
+        - avi:bitbucket:push:repository
+        - avi:bitbucket:created:build-status
+        - avi:bitbucket:updated:build-status
+
+  # Signed messages from the Jira app (half-life state, expiry notes, pairing ping).
+  webtrigger:
+    - key: jira-inbound
+      function: inbound-fn
+      response:
+        type: dynamic
+
+  # Slow changes (an approver leaving, target-branch commits without a push event).
+  scheduledTrigger:
+    - key: daily-refresh
+      function: refresh-fn
+      interval: day
+
+  bitbucket:repoPullRequestCard:
+    - key: context-half-life-card
+      resource: pr-card
+      resolver:
+        function: card-fn
+      render: native
+      title: Context Half-Life
+
+  bitbucket:workspaceSettingsMenuPage:
+    - key: context-decay-settings
+      resource: settings-page
+      resolver:
+        function: settings-fn
+      render: native
+      title: Context Decay
+
+  function:
+    - key: on-event-fn
+      handler: index.onBitbucketEvent
+    - key: inbound-fn
+      handler: index.jiraInbound
+    - key: refresh-fn
+      handler: index.dailyRefresh
+      timeoutSeconds: 120
+    - key: card-fn
+      handler: index.cardHandler
+    - key: settings-fn
+      handler: index.settingsHandler
+
+resources:
+  - key: pr-card
+    path: src/frontend/pr-card.jsx
+  - key: settings-page
+    path: src/frontend/settings.jsx
+
+app:
+  runtime:
+    name: nodejs24.x
+    memoryMB: 256
+    architecture: arm64
+  id: ari:cloud:ecosystem::app/f9df384d-03a5-4485-8242-12ece475edb6
+
+permissions:
+  scopes:
+    - read:pullrequest:bitbucket
+    - write:pullrequest:bitbucket
+    - read:repository:bitbucket
+    - read:workspace:bitbucket
+    - storage:app
+  external:
+    fetch:
+      backend:
+        - address: "b6444f23-bf83-4a92-b2d3-229a8ab8f0e9.hello.atlassian-dev.net"
