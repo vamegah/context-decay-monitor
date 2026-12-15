@@ -88,7 +88,8 @@ test('the agent result hides instructions, cuts long fields, keeps links and ids
 test('a clean result only gains the sourceText note', () => {
   const result = { milestone: 'Q1', blockers: [{ key: 'MKT-2', summary: 'Press kit', status: 'Blocked' }], warning: 'A missing approval record is an evidence gap, not proof of rejection or approval.' };
   const safe = guardForAgent(result);
-  assert.deepEqual({ ...safe, sourceText: undefined }, { ...result, sourceText: undefined });
+  assert.deepEqual({ ...safe, sourceText: undefined, guardrails: undefined }, { ...result, sourceText: undefined, guardrails: undefined });
+  assert.deepEqual(safe.guardrails, { injection: 0, jailbreak: 0, pii: 0, obfuscated: 0 });
   assert.equal(safe.evidenceLimitations, undefined);
 });
 

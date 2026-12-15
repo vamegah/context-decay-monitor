@@ -12,6 +12,7 @@ import { isJiraAppUrl, sendToJira } from '../src/services/jira-app.js';
 import { getConfig, getSecret, getState, notePosted, openPullRequests, rememberNote, saveConfig, saveState, setSecret, trackPullRequest, trackedRepositories } from '../src/storage/state.js';
 import { signMessage, verifyRequest } from '../src/shared/protocol.js';
 import { JIRA_APP_ID } from '../src/config.js';
+import { CONCURRENCY, MAX_JOBS, PUSH_BATCH, QUEUE_KEY, enqueue } from '../src/services/jobs.js';
 import * as handlers from '../src/index.js';
 
 const SECRET = 'e'.repeat(64);
@@ -191,6 +192,8 @@ test('the manifest: every function is exported, the only host is the Jira app, a
   const manifest = yaml.load(readFileSync(new URL('../manifest.yml', import.meta.url), 'utf8'));
   for (const fn of manifest.modules.function) assert.equal(typeof handlers[fn.handler.split('.')[1]], 'function', fn.handler);
   assert.equal(manifest.modules.webtrigger[0].key, INBOUND_TRIGGER_KEY);
+  assert.equal(manifest.modules.consumer[0].queue, QUEUE_KEY);
+  assert.ok(manifest.modules.function.find((fn) => fn.key === manifest.modules.consumer[0].function).timeoutSeconds >= 60);
   assert.deepEqual(manifest.permissions.external.fetch.backend.map((entry) => entry.address), [`${JIRA_APP_ID}.hello.atlassian-dev.net`]);
   assert.deepEqual([...manifest.permissions.scopes].sort(), ['read:pullrequest:bitbucket', 'read:repository:bitbucket', 'read:workspace:bitbucket', 'storage:app', 'write:pullrequest:bitbucket']);
   const files = readdirSync(new URL('../src/', import.meta.url), { recursive: true }).filter((file) => String(file).endsWith('.js'));
@@ -222,7 +225,8 @@ test('REST: one pull request and its build statuses; a failed call carries the s
 });
 
 test('the entry points: events, inbound and the daily refresh call through to the handlers', async () => {
-  assert.deepEqual(await handlers.onBitbucketEvent({ eventType: 'avi:bitbucket:created:pullrequest' }), { refreshed: 0, failed: 0 });
+  assert.deepEqual(await handlers.onBitbucketEvent({ eventType: 'avi:bitbucket:created:pullrequest' }), { queued: 0 });
+  assert.equal(await handlers.refreshJob({ body: {} }), undefined);
   assert.equal((await handlers.jiraInbound({ method: 'GET' })).statusCode, 405);
   assert.equal(typeof handlers.cardHandler, 'function');
   assert.equal(typeof handlers.settingsHandler, 'function');
@@ -253,4 +257,15 @@ test('every storage key is valid for Forge, with the braced UUIDs Bitbucket send
   assert.equal((await getState(pr, { store })).status, 'fresh');
   for (const key of store.data.keys()) assert.match(key, /^[a-zA-Z0-9:._\s#-]+$/, key);
   assert.ok(store.data.has('state:11111111-1111-1111-1111-111111111111:22222222-2222-2222-2222-222222222222:12'));
+});
+
+test('refresh jobs are pushed in batches of 50 with the concurrency limit, and capped', async () => {
+  const pushes = [];
+  const queue = { push: async (events) => { pushes.push(events); return { jobId: 'j' }; } };
+  const targets = Array.from({ length: 60 }, (_, i) => ({ workspaceUuid: WS, repoUuid: REPO, id: String(i + 1), extra: 'dropped' }));
+  assert.equal(await enqueue(targets, { queue }), 60);
+  assert.deepEqual(pushes.map((batch) => batch.length), [PUSH_BATCH, 10]);
+  assert.deepEqual(pushes[0][0], { body: { workspaceUuid: WS, repoUuid: REPO, id: 1 }, concurrency: CONCURRENCY });
+  pushes.length = 0;
+  assert.equal(await enqueue(Array.from({ length: MAX_JOBS + 1 }, () => ({ workspaceUuid: WS, repoUuid: REPO, id: 1 })), { queue }), MAX_JOBS);
 });

@@ -46,12 +46,6 @@ export const FAILED_BUILD_STATES = Object.freeze(['FAILED', 'STOPPED']);
 /** At most one expiry notice per pull request in this many hours. */
 export const NOTICE_MIN_GAP_HOURS = 24;
 
-/** How many open pull requests the hourly job recomputes per run (the rest wait for the next run). */
-export const RECOMPUTE_BATCH = 40;
-
-/** Time budget for one hourly recompute run, inside the scheduled trigger limit. */
-export const RECOMPUTE_BUDGET_MS = 45000;
-
 /** Most pull request keys kept in the open index and in one issue's index. */
 export const MAX_INDEXED_PRS = 500;
 

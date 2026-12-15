@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildSnapshot, issueKeysIn, specLinksIn } from '../src/services/snapshot.js';
-import { handleEvent, refreshOpen, refreshPullRequest } from '../src/handlers/events.js';
+import { handleEvent, refreshOpen, refreshPullRequest, runRefreshJob } from '../src/handlers/events.js';
 import { DEPENDENCY_FILE } from '../src/config.js';
 
 const GO = '2026-12-10T08:00:00Z';
@@ -95,7 +95,7 @@ function eventDeps(open = []) {
   const refreshed = [];
   const tracked = [];
   const sent = [];
-  return {
+  const run = {
     refreshed, tracked, sent,
     deps: {
       buildSnapshot: async (target) => { refreshed.push(target.id); return { pr: { state: 'OPEN', destination: { branch: 'main' }, source: { commit: 'abc1234' } } }; },
@@ -103,16 +103,19 @@ function eventDeps(open = []) {
       openPullRequests: async () => open,
       getConfig: async () => ({ jiraUrl: 'https://b6444f23-bf83-4a92-b2d3-229a8ab8f0e9.hello.atlassian-dev.net/x1/in' }),
       getSecret: async () => 'secret',
-      sendToJira: async (target, message) => { sent.push(message); return { ok: true, status: 200, body: { status: 'fresh' } }; }
+      sendToJira: async (target, message) => { sent.push(message); return { ok: true, status: 200, body: { status: 'fresh' } }; },
+      // The queue, run in place: each job goes straight to the consumer.
+      enqueue: async (targets) => { for (const body of targets) await runRefreshJob({ body }, run.deps); return targets.length; }
     }
   };
+  return run;
 }
 const base = { workspace: { uuid: '{w}' }, repository: { uuid: '{r}' } };
 
 test('a pull request event refreshes that pull request and tracks it', async () => {
   const run = eventDeps();
   const summary = await handleEvent({ ...base, eventType: 'avi:bitbucket:updated:pullrequest-reviewer-status', pullrequest: { id: 12 } }, run.deps);
-  assert.deepEqual(summary, { refreshed: 1, failed: 0 });
+  assert.deepEqual(summary, { queued: 1 });
   assert.deepEqual(run.refreshed, [12]);
   assert.deepEqual(run.tracked[0], { workspaceUuid: '{w}', repoUuid: '{r}', id: 12, state: 'OPEN', destinationBranch: 'main', sourceCommit: 'abc1234' });
 });
@@ -129,11 +132,15 @@ test('a build status refreshes the open pull requests whose head is that commit'
   assert.deepEqual(run.refreshed, [1]);
 });
 
-test('an event without a workspace, or a failing refresh, does not throw', async () => {
-  assert.deepEqual(await handleEvent({ eventType: 'avi:bitbucket:created:pullrequest' }, eventDeps().deps), { refreshed: 0, failed: 0 });
+test('an event without a workspace queues nothing; a failing job asks for a retry, up to the limit', async () => {
+  assert.deepEqual(await handleEvent({ eventType: 'avi:bitbucket:created:pullrequest' }, eventDeps().deps), { queued: 0 });
   const run = eventDeps();
   run.deps.buildSnapshot = async () => { throw new Error('api down'); };
-  assert.deepEqual(await handleEvent({ ...base, eventType: 'avi:bitbucket:created:pullrequest', pullrequest: { id: 5 } }, run.deps), { refreshed: 0, failed: 1 });
+  run.deps.retry = (error) => `RETRY: ${error.message}`;
+  const body = { workspaceUuid: '{w}', repoUuid: '{r}', id: 5 };
+  assert.equal(await runRefreshJob({ body }, run.deps), 'RETRY: api down');
+  assert.equal(await runRefreshJob({ body, retryContext: { retryCount: 3 } }, run.deps), undefined);
+  assert.equal(await runRefreshJob({ body: { id: 'x' } }, run.deps), undefined);
 });
 
 test('an undelivered snapshot is reported, not thrown', async () => {
@@ -142,20 +149,17 @@ test('an undelivered snapshot is reported, not thrown', async () => {
   assert.deepEqual(await refreshPullRequest({ workspaceUuid: '{w}', repoUuid: '{r}', id: 1 }, run.deps), { ok: false, status: null, error: 'The apps are not paired yet.' });
 });
 
-test('the daily refresh rotates through every open pull request across runs', async () => {
+test('the daily refresh queues every open pull request across repositories', async () => {
   const run = eventDeps();
-  let cursor = 0;
+  const queued = [];
   run.deps.trackedRepositories = async () => [{ workspaceUuid: '{w}', repoUuid: '{r1}' }, { workspaceUuid: '{w}', repoUuid: '{r2}' }];
   run.deps.openPullRequests = async (repo) => (repo === '{r1}' ? Array.from({ length: 25 }, (_, i) => ({ id: i + 1 })) : Array.from({ length: 10 }, (_, i) => ({ id: 100 + i })));
-  run.deps.getRefreshCursor = async () => cursor;
-  run.deps.saveRefreshCursor = async (value) => { cursor = value; };
-  assert.deepEqual(await refreshOpen(run.deps), { sent: 30, failed: 0, total: 35 });
-  assert.equal(cursor, 30);
-  run.refreshed.length = 0;
-  await refreshOpen(run.deps);
-  assert.deepEqual(run.refreshed.slice(0, 6), [105, 106, 107, 108, 109, 1]);
+  run.deps.enqueue = async (targets) => { queued.push(...targets); return targets.length; };
+  assert.deepEqual(await refreshOpen(run.deps), { queued: 35 });
+  assert.deepEqual(queued[0], { workspaceUuid: '{w}', repoUuid: '{r1}', id: 1 });
+  assert.deepEqual(queued.at(-1), { workspaceUuid: '{w}', repoUuid: '{r2}', id: 109 });
   run.deps.trackedRepositories = async () => [];
-  assert.deepEqual(await refreshOpen(run.deps), { sent: 0, failed: 0, total: 0 });
+  assert.deepEqual(await refreshOpen(run.deps), { queued: 0 });
 });
 
 test('a sparse pull request (no repository name, links or participants) still gives a valid snapshot', async () => {

@@ -11,6 +11,10 @@
  */
 import { fetch } from '@forge/api';
 import { MESSAGE_TYPES, signMessage } from '../shared/protocol.js';
+import { screenText } from '../domain/guardrails.js';
+
+/** Source-derived text for the PR card passes guardrails 1-3, like everything an agent reads. */
+const screen = (text) => screenText(text || '').text;
 
 /**
  * The only host this app may call: the Bitbucket app's web triggers. Forge web trigger URLs are
@@ -64,14 +68,14 @@ export function stateMessage(record) {
     pr: { workspaceUuid: record.pr.workspaceUuid, repoUuid: record.pr.repoUuid, id: record.pr.id },
     state: {
       status: result.status || 'unknown',
-      summary: result.summary || '',
+      summary: screen(result.summary),
       freshness: result.freshness ?? null,
       halfLifeHours: result.halfLifeHours ?? null,
       hoursLeft: result.hoursLeft ?? null,
       expiresAt: result.expiresAt || null,
       goAt: result.goAt || null,
-      reasons: (result.invalidations || []).slice(0, 8).map((entry) => ({ code: entry.code, text: entry.text, url: entry.url || null })),
-      factors: (result.factors || []).map((entry) => ({ code: entry.code, text: entry.text, hoursChange: entry.hoursChange ?? null })),
+      reasons: (result.invalidations || []).slice(0, 8).map((entry) => ({ code: entry.code, text: screen(entry.text), url: entry.url || null })),
+      factors: (result.factors || []).map((entry) => ({ code: entry.code, text: screen(entry.text), hoursChange: entry.hoursChange ?? null })),
       coverage: result.coverage?.level || null,
       issueKeys: record.issueKeys || [],
       calculatedAt: result.calculatedAt || null

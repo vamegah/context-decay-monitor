@@ -1,7 +1,7 @@
 // The pipeline end to end with fakes: snapshot in, result stored, state synced, notice posted once.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cleanSnapshot, evaluateRecord, processSnapshot, recomputeOpen } from '../src/services/pipeline.js';
+import { cleanSnapshot, evaluateRecord, processSnapshot, recomputeOpen, runJob } from '../src/services/pipeline.js';
 import { handleBitbucketInbound } from '../src/handlers/inbound.js';
 import { MESSAGE_TYPES, signMessage } from '../src/shared/protocol.js';
 
@@ -25,21 +25,25 @@ function deps(now, overrides = {}) {
   const comments = [];
   const sent = [];
   const records = new Map();
-  return {
+  const run = {
     saved, comments, sent, records,
     deps: {
       now: () => new Date(now),
       getConfig: async () => ({ baseHalfLifeHours: 72, bitbucketUrl: 'https://f9df384d-03a5-4485-8242-12ece475edb6.hello.atlassian-dev.net/x1/abc' }),
       getSecret: async () => 'secret',
       getRecord: async (key) => records.get(key) || null,
-      saveRecord: async (record) => { saved.push(record); records.set(record.key, structuredClone(record)); },
+      // Saved as copies, so each save shows the record as it was at that moment.
+      saveRecord: async (record) => { saved.push(structuredClone(record)); records.set(record.key, structuredClone(record)); },
       gatherEvidence: async () => ({ linkedIssues: ['PAY-1'], issues: [], specs: [{ pageId: '5', title: 'Payments API', versionAtGo: 7, currentVersion: 8, currentAt: at(20), url: 'https://s/wiki/5' }], incidents: [], postmortems: [], approvers: [], unavailable: [] }),
       addComment: async (key, adf) => { comments.push({ key, adf }); },
       sendToBitbucket: async (target, msg) => { sent.push(msg); return { ok: true, status: 200, body: { ok: true } }; },
-      nextOpenBatch: async () => [...records.keys()],
+      openRecordKeys: async () => [...records.keys()],
+      // The queue, run in place: each job goes straight to the consumer.
+      enqueue: async (bodies) => { for (const body of bodies) await runJob({ body }, run.deps); return bodies.length; },
       ...overrides
     }
   };
+  return run;
 }
 
 test('a snapshot is stored, computed, synced to Bitbucket, and the expiry noticed in Jira and Bitbucket', async () => {
@@ -116,7 +120,7 @@ test('the inbound web trigger refuses unsigned requests, answers a ping, and pro
   const now = () => Date.parse('2026-12-10T10:00:00Z');
   const toRequest = ({ body, headers }) => ({ method: 'POST', body, headers: Object.fromEntries(Object.entries(headers).map(([key, value]) => [key.toLowerCase(), [value]])) });
   let processed = null;
-  const hooks = { getSecret: async () => secret, now, processSnapshot: async (msg) => { processed = msg; return { result: { status: 'fresh' } }; } };
+  const hooks = { getSecret: async () => secret, now, enqueue: async (jobs) => { processed = jobs[0].snapshot; return 1; } };
 
   const unsigned = await handleBitbucketInbound({ method: 'POST', body: '{}', headers: {} }, hooks);
   assert.equal(unsigned.statusCode, 401);
@@ -130,9 +134,51 @@ test('the inbound web trigger refuses unsigned requests, answers a ping, and pro
   assert.equal(note.statusCode, 400);
 
   const ok = await handleBitbucketInbound(toRequest(signMessage(secret, message(), now)), hooks);
-  assert.equal(ok.statusCode, 200);
-  assert.equal(JSON.parse(ok.body).status, 'fresh');
+  assert.equal(ok.statusCode, 202);
+  assert.deepEqual(JSON.parse(ok.body), { ok: true, queued: true });
+  // The queued snapshot is already cleaned (bounded, unknown fields dropped).
   assert.equal(processed.pr.id, 12);
+  assert.equal('type' in processed, false);
 
   assert.equal((await handleBitbucketInbound({ method: 'GET' }, hooks)).statusCode, 405);
+});
+
+test('jobs: snapshot and recompute run the pipeline; an unknown job is dropped', async () => {
+  const run = deps(at(24));
+  assert.equal((await runJob({ body: { kind: 'snapshot', snapshot: cleanSnapshot(message()) } }, run.deps)).status, 'expired');
+  assert.equal((await runJob({ body: { kind: 'recompute', key: 'pr:w:r:12' } }, run.deps)).status, 'expired');
+  assert.equal((await runJob({ body: { kind: 'recompute', key: 'pr:missing' } }, run.deps)).status, null);
+  assert.equal(await runJob({ body: { kind: 'evil' } }, run.deps), undefined);
+  assert.deepEqual(await recomputeOpen(run.deps), { enqueued: 1 });
+});
+
+test('jobs: a failure asks for a retry, up to the limit, then is dropped', async () => {
+  const retries = [];
+  const failing = deps(at(24), { getRecord: async () => { throw new Error('Jira 503'); }, retry: (error) => { retries.push(error.message); return 'RETRY'; } });
+  assert.equal(await runJob({ body: { kind: 'recompute', key: 'pr:w:r:12' } }, failing.deps), 'RETRY');
+  assert.equal(await runJob({ body: { kind: 'recompute', key: 'pr:w:r:12' }, retryContext: { retryCount: 3 } }, failing.deps), undefined);
+  assert.deepEqual(retries, ['Jira 503']);
+});
+
+test('a retried job never posts the same notice twice (claim before post)', async () => {
+  let failOnce = true;
+  const run = deps(at(24), {
+    // The comment is posted, then the job dies before the final save.
+    addComment: async (key) => { run.comments.push({ key }); if (failOnce) { failOnce = false; throw Object.assign(new Error('crash after post'), { fatal: true }); } }
+  });
+  // First attempt: the failure is recorded on the notice, the claim is already stored.
+  await processSnapshot(message(), run.deps);
+  // Retry of the same job: the stored claim stops a second post.
+  await runJob({ body: { kind: 'snapshot', snapshot: cleanSnapshot(message()) }, retryContext: { retryCount: 1 } }, run.deps);
+  assert.equal(run.comments.length, 1);
+  assert.equal(run.sent.filter((msg) => msg.type === 'pr-note').length, 1);
+  assert.ok(run.saved.some((record) => record.notices?.pending === true));
+});
+
+test('an older snapshot never replaces a newer one', async () => {
+  const run = deps(at(24));
+  await processSnapshot({ ...message(), sentAt: '2026-12-10T12:00:00.000Z' }, run.deps);
+  const older = await processSnapshot({ ...message(), sentAt: '2026-12-10T11:00:00.000Z', reviewers: [] }, run.deps);
+  assert.equal(older.snapshot.sentAt, '2026-12-10T12:00:00.000Z');
+  assert.equal(older.result.status, 'expired');
 });

@@ -17,6 +17,7 @@ import { findRecordByRef, getRecord, recordsForIssue } from '../storage/records.
 import { ISSUE_KEY, issuesInProjectAsUser, visibleIssueKeys } from '../services/jira.js';
 import { toView } from '../domain/view.js';
 import { guardForAgent } from '../domain/untrusted.js';
+import { OUT_OF_SCOPE, checkScope } from '../domain/scope.js';
 import { LOG_PREFIX } from '../config.js';
 
 /** The real readers. Tests pass their own. */
@@ -71,9 +72,18 @@ function notFound(target) {
   };
 }
 
-/** Run an action with logging; errors are rethrown with a readable message. */
-async function run(name, operation) {
+/**
+ * Run an action with logging. The input is checked against the action's scope first
+ * (guardrail layer 4); an out-of-scope input gets a fixed answer and reads nothing.
+ * Errors are rethrown with a readable message.
+ */
+async function run(name, payload, operation) {
   console.log(LOG_PREFIX, `${name} STARTED`);
+  const scope = checkScope(name, payload);
+  if (!scope.ok) {
+    console.warn(LOG_PREFIX, `${name} refused: out of scope`, { reason: scope.reason });
+    return guardForAgent({ found: false, outOfScope: true, message: OUT_OF_SCOPE });
+  }
   try {
     const result = guardForAgent(await operation());
     console.log(LOG_PREFIX, `${name} COMPLETED`);
@@ -90,7 +100,7 @@ async function run(name, operation) {
  * @param {object} [deps]
  */
 export async function getContextHalfLife(payload, deps = defaultDeps) {
-  return run('get-context-half-life', async () => {
+  return run('get-context-half-life', payload, async () => {
     const target = readTarget(payload);
     const records = await visibleRecords(target, deps);
     if (!records.length) return notFound(target);
@@ -110,7 +120,7 @@ export async function getContextHalfLife(payload, deps = defaultDeps) {
  * @param {object} [deps]
  */
 export async function explainContextExpiry(payload, deps = defaultDeps) {
-  return run('explain-context-expiry', async () => {
+  return run('explain-context-expiry', payload, async () => {
     const target = readTarget(payload);
     const records = await visibleRecords(target, deps);
     if (!records.length) return notFound(target);
@@ -129,7 +139,7 @@ export async function explainContextExpiry(payload, deps = defaultDeps) {
  * @param {object} [deps]
  */
 export async function listExpiringContext(payload, deps = defaultDeps) {
-  return run('list-expiring-context', async () => {
+  return run('list-expiring-context', payload, async () => {
     const projectKey = String(payload?.projectKey || '').trim().toUpperCase();
     if (!/^[A-Z][A-Z0-9_]+$/.test(projectKey)) throw new Error('Give a Jira project key (projectKey), for example PAY.');
     const withinHours = Math.min(720, Math.max(1, Number(payload?.withinHours) || 24));

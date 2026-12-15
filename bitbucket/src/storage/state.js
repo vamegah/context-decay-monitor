@@ -7,7 +7,6 @@
  *   state:<prKey>       the half-life the Jira app last computed (for the PR card)
  *   notes:<prKey>       note keys already posted on that pull request (one note per expiry)
  *   config              { jiraUrl }
- *   refresh-cursor      where the daily refresh continues
  * Secret: pairing-secret (encrypted, never returned to a browser)
  *
  * Every function takes an optional `store` so tests can pass a fake.
@@ -93,13 +92,4 @@ export async function getSecret({ store = kvs } = {}) {
 
 export async function setSecret(secret, { store = kvs } = {}) {
   await store.setSecret(SECRET_KEY, secret);
-}
-
-/** Where the daily refresh continues next time. */
-export async function getRefreshCursor({ store = kvs } = {}) {
-  return Number((await store.get('refresh-cursor')) || 0);
-}
-
-export async function saveRefreshCursor(value, { store = kvs } = {}) {
-  await store.set('refresh-cursor', Number(value) || 0);
 }

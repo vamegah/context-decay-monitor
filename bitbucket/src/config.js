@@ -26,9 +26,6 @@ export const SNAPSHOT_BUDGET_MS = 18000;
 /** Most open pull requests remembered per repository (for push and build events). */
 export const MAX_OPEN_PER_REPO = 200;
 
-/** Most snapshots re-sent by the daily refresh in one run. */
-export const REFRESH_BATCH = 30;
-
 /**
  * Files that declare dependencies. A target-branch commit touching one of these after the
  * approval means the PR was approved against different dependencies.

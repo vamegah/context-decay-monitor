@@ -8,6 +8,7 @@ import yaml from 'js-yaml';
 import * as handlers from '../src/index.js';
 import { BITBUCKET_APP_ID } from '../src/services/bitbucket-app.js';
 import { INBOUND_TRIGGER_KEY } from '../src/handlers/admin.js';
+import { QUEUE_KEY } from '../src/services/jobs.js';
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 const manifest = yaml.load(read('manifest.yml'));
@@ -20,6 +21,7 @@ test('every module function exists and is exported by src/index.js', () => {
     ...actions.map((action) => action.function),
     ...manifest.modules.webtrigger.map((entry) => entry.function),
     ...manifest.modules.scheduledTrigger.map((entry) => entry.function),
+    ...manifest.modules.consumer.map((entry) => entry.function),
     ...manifest.modules['jira:issuePanel'].map((entry) => entry.resolver.function),
     ...manifest.modules['jira:adminPage'].map((entry) => entry.resolver.function)
   ];
@@ -49,6 +51,12 @@ test('every action input is read by the code, and descriptions fit the 255-chara
       assert.ok(input.description.length <= 255, `${action.key}.${name}`);
     }
   }
+});
+
+test('the consumer listens to the queue the code pushes to, with a long timeout', () => {
+  const [consumer] = manifest.modules.consumer;
+  assert.equal(consumer.queue, QUEUE_KEY);
+  assert.ok(functions.find((fn) => fn.key === consumer.function).timeoutSeconds >= 120);
 });
 
 test('the prompt resource exists; the web trigger key matches the admin page', () => {
