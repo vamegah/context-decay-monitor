@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import api from '@forge/api';
 import { fakeKvs } from './helpers/fake-kvs.js';
 import { routePath } from './helpers/forge-route.js';
-import { findRecordByRef, getConfig, getRecord, saveConfig, getSecret, nextOpenBatch, openRecordKeys, recordKey, recordsForIssue, saveRecord, setSecret } from '../src/storage/records.js';
+import { findRecordByRef, getConfig, getRecord, saveConfig, getSecret, openRecordKeys, recordKey, recordsForIssue, saveRecord, setSecret } from '../src/storage/records.js';
 import { addComment, getIssueAsApp, isAccountActive, userIsJiraAdmin, visibleIssueKeys } from '../src/services/jira.js';
 import { compareUrl, findPostmortems, getPageVersions, pageIdFromUrl } from '../src/services/confluence.js';
 import { isWebTriggerUrl, sendToBitbucket } from '../src/services/bitbucket-app.js';
@@ -23,13 +23,6 @@ test('records are indexed by issue, by readable reference and in the open index;
   await saveRecord({ key: recordKey(pr(1)), pr: pr(1, 'MERGED'), issueKeys: ['PAY-1'] }, { store });
   assert.deepEqual(await openRecordKeys({ store }), ['pr:w:r:2']);
   assert.deepEqual(store.options.get('pr:w:r:1'), { ttl: { value: 30, unit: 'DAYS' } });
-});
-
-test('the hourly batch rotates through the open index', async () => {
-  const store = fakeKvs();
-  for (const id of [1, 2, 3]) await saveRecord({ key: recordKey(pr(id)), pr: pr(id), issueKeys: [] }, { store });
-  assert.deepEqual(await nextOpenBatch(2, { store }), ['pr:w:r:1', 'pr:w:r:2']);
-  assert.deepEqual(await nextOpenBatch(2, { store }), ['pr:w:r:3', 'pr:w:r:1']);
 });
 
 test('the pairing secret is kept in secret storage', async () => {
@@ -140,7 +133,7 @@ test('settings are stored and read back; a key that is not a record reads as nul
   assert.deepEqual(await getConfig({ store }), { baseHalfLifeHours: 48 });
   assert.equal(await getRecord('config', { store }), null);
   assert.equal(await findRecordByRef('acme', 'pay', 1, { store }), null);
-  assert.deepEqual(await nextOpenBatch(5, { store }), []);
+  assert.deepEqual(await openRecordKeys({ store }), []);
 });
 
 test('every key the app writes is a valid Forge storage key, even with braced UUIDs and slugs with dots', async () => {

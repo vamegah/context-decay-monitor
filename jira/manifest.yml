@@ -26,6 +26,13 @@ modules:
       response:
         type: dynamic
 
+  # Each pull request is evaluated as a background job (snapshots from Bitbucket and the hourly
+  # recompute), so no trigger has to fit the evidence reads into its 55 seconds.
+  consumer:
+    - key: evaluation-consumer
+      queue: context-decay-jobs
+      function: evaluate-fn
+
   # Freshness keeps falling with time even when nothing happens on the pull request.
   scheduledTrigger:
     - key: context-decay-hourly
@@ -131,7 +138,9 @@ modules:
       handler: index.bitbucketInbound
     - key: hourly-recompute
       handler: index.hourlyRecompute
-      timeoutSeconds: 60
+    - key: evaluate-fn
+      handler: index.runEvaluationJob
+      timeoutSeconds: 300
     - key: half-life-fn
       handler: index.getContextHalfLife
     - key: explain-expiry-fn

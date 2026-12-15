@@ -10,14 +10,17 @@
  *   Approved 30 hours ago; half-life 36 hours.
  *   Re-validate before merge: re-run checks and ask the reviewers to confirm.
  *
- * The lines contain only text the app wrote plus page titles and issue keys. Commit messages,
- * PR titles and descriptions are never copied into a notice.
+ * The lines contain only text the app wrote plus page titles, build names and issue keys. Commit
+ * messages, PR titles and descriptions are never copied into a notice. Every reason line passes
+ * the guardrail pipeline (injection, jailbreak, PII), because a notice is read by people and by
+ * any AI assistant that summarises the issue or the pull request later.
  *
  * This file is pure logic. It makes no API calls.
  */
 import { ago, formatHours } from './decay.js';
 import { NOTICE_MIN_GAP_HOURS } from '../config.js';
 import { expirySignature } from './decay.js';
+import { screenText } from './guardrails.js';
 
 /** Most invalidation lines in one notice; the rest are counted. */
 const MAX_REASONS = 5;
@@ -25,7 +28,11 @@ const MAX_REASONS = 5;
 /** Longest single line, so a long page title cannot make a huge comment. */
 const MAX_LINE_CHARS = 400;
 
-const clip = (text) => (text.length > MAX_LINE_CHARS ? `${text.slice(0, MAX_LINE_CHARS - 1)}\u2026` : text);
+/** Screen a source-derived line (guardrails 1-3), then cut it to MAX_LINE_CHARS. */
+const clip = (raw) => {
+  const text = screenText(raw).text;
+  return text.length > MAX_LINE_CHARS ? `${text.slice(0, MAX_LINE_CHARS - 1)}\u2026` : text;
+};
 
 /**
  * The notice as plain lines.

@@ -20,6 +20,13 @@ modules:
       response:
         type: dynamic
 
+  # Each affected pull request is refreshed as a background job, so a push that touches many
+  # open pull requests never has to fit into the trigger's 55 seconds.
+  consumer:
+    - key: refresh-consumer
+      queue: context-decay-refresh
+      function: refresh-job-fn
+
   # Slow changes (an approver leaving, target-branch commits without a push event).
   scheduledTrigger:
     - key: daily-refresh
@@ -49,6 +56,8 @@ modules:
       handler: index.jiraInbound
     - key: refresh-fn
       handler: index.dailyRefresh
+    - key: refresh-job-fn
+      handler: index.refreshJob
       timeoutSeconds: 120
     - key: card-fn
       handler: index.cardHandler

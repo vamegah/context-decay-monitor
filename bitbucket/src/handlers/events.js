@@ -9,19 +9,21 @@
  *   build status created / updated
  *       -> snapshots of the open pull requests whose head commit is that build's commit (CI)
  *
- * The event payload is only used to find WHICH pull requests to look at; the snapshot is always
- * read fresh from the API, so a late or repeated event cannot store stale data.
+ * The event payload is only used to find WHICH pull requests to look at. Each one becomes a
+ * queue job (services/jobs.js); the consumer reads the snapshot fresh from the API, so a late
+ * or repeated event cannot store stale data.
  */
 import { buildSnapshot } from '../services/snapshot.js';
 import { sendToJira } from '../services/jira-app.js';
-import { getConfig, getRefreshCursor, getSecret, openPullRequests, saveRefreshCursor, trackPullRequest, trackedRepositories } from '../storage/state.js';
-import { LOG_PREFIX, REFRESH_BATCH } from '../config.js';
+import { getConfig, getSecret, openPullRequests, trackPullRequest, trackedRepositories } from '../storage/state.js';
+import { enqueue } from '../services/jobs.js';
+import { LOG_PREFIX } from '../config.js';
 
-/** Most pull requests refreshed for one push or build event. */
-const MAX_PER_EVENT = 10;
+/** Most pull requests enqueued for one push or build event. */
+const MAX_PER_EVENT = 100;
 
 /** The real dependencies. */
-export const defaultDeps = Object.freeze({ buildSnapshot, sendToJira, getConfig, getSecret, openPullRequests, trackPullRequest, trackedRepositories, getRefreshCursor, saveRefreshCursor });
+export const defaultDeps = Object.freeze({ buildSnapshot, sendToJira, getConfig, getSecret, openPullRequests, trackPullRequest, trackedRepositories, enqueue });
 
 /**
  * Build, remember and send the snapshot of one pull request.
@@ -54,12 +56,12 @@ function sameCommit(a, b) {
  * Handle one Bitbucket event.
  * @param {object} event The Forge event payload.
  * @param {object} [deps]
- * @returns {Promise<{refreshed: number, failed: number}>}
+ * @returns {Promise<{queued: number}>}
  */
 export async function handleEvent(event, deps = defaultDeps) {
   const workspaceUuid = event?.workspace?.uuid;
   const repoUuid = event?.repository?.uuid;
-  if (!workspaceUuid || !repoUuid) return { refreshed: 0, failed: 0 };
+  if (!workspaceUuid || !repoUuid) return { queued: 0 };
   const type = String(event.eventType || '');
 
   let targets = [];
@@ -73,48 +75,42 @@ export async function handleEvent(event, deps = defaultDeps) {
     targets = (await deps.openPullRequests(repoUuid)).filter((entry) => sameCommit(entry.sourceCommit, hash)).map((entry) => ({ workspaceUuid, repoUuid, id: entry.id }));
   }
 
-  let refreshed = 0;
-  let failed = 0;
-  for (const target of targets.slice(0, MAX_PER_EVENT)) {
-    try {
-      await refreshPullRequest(target, deps);
-      refreshed += 1;
-    } catch (error) {
-      failed += 1;
-      console.error(LOG_PREFIX, 'refresh failed', { type, pr: target.id, message: error?.message });
-    }
-  }
-  return { refreshed, failed };
+  return { queued: await deps.enqueue(targets.slice(0, MAX_PER_EVENT)) };
 }
 
 /**
- * The daily refresh: re-send up to REFRESH_BATCH open pull requests, continuing where the last
- * run stopped, so every open pull request gets its turn. Slow changes (an approver leaving the
- * workspace, target-branch commits that arrived without a push event) still reach the Jira app,
- * which recomputes freshness hourly on its own.
+ * The daily refresh: one queue job per open pull request, so slow changes (an approver leaving
+ * the workspace, target-branch commits that arrived without a push event) still reach the Jira
+ * app, which also recomputes freshness hourly on its own.
  * @param {object} [deps]
- * @returns {Promise<{sent: number, failed: number, total: number}>}
+ * @returns {Promise<{queued: number}>}
  */
 export async function refreshOpen(deps = defaultDeps) {
-  const all = [];
+  const targets = [];
   for (const repo of await deps.trackedRepositories()) {
-    for (const entry of await deps.openPullRequests(repo.repoUuid)) all.push({ workspaceUuid: entry.workspaceUuid || repo.workspaceUuid, repoUuid: repo.repoUuid, id: entry.id });
+    for (const entry of await deps.openPullRequests(repo.repoUuid)) targets.push({ workspaceUuid: entry.workspaceUuid || repo.workspaceUuid, repoUuid: repo.repoUuid, id: entry.id });
   }
-  if (!all.length) return { sent: 0, failed: 0, total: 0 };
-  const start = Number(await deps.getRefreshCursor()) % all.length;
-  let sent = 0;
-  let failed = 0;
-  const count = Math.min(REFRESH_BATCH, all.length);
-  for (let i = 0; i < count; i += 1) {
-    const target = all[(start + i) % all.length];
-    try {
-      await refreshPullRequest(target, deps);
-      sent += 1;
-    } catch (error) {
-      failed += 1;
-      console.error(LOG_PREFIX, 'daily refresh failed', { pr: target.id, message: error?.message });
-    }
+  return { queued: await deps.enqueue(targets) };
+}
+
+/**
+ * The queue consumer: build and send the snapshot of one pull request. A failure is retried
+ * by Forge up to MAX_RETRIES times, then logged and dropped.
+ * @param {{body: object, retryContext?: {retryCount: number}}} event
+ * @param {object} [deps] Adds `retry` (returns the retry request) and `maxRetries`.
+ */
+export async function runRefreshJob(event, deps = defaultDeps) {
+  const body = event?.body || {};
+  if (!body.workspaceUuid || !body.repoUuid || !/^\d+$/.test(String(body.id))) {
+    console.warn(LOG_PREFIX, 'malformed job dropped');
+    return undefined;
   }
-  await deps.saveRefreshCursor((start + count) % all.length);
-  return { sent, failed, total: all.length };
+  try {
+    return await refreshPullRequest({ workspaceUuid: body.workspaceUuid, repoUuid: body.repoUuid, id: Number(body.id) }, deps);
+  } catch (error) {
+    const attempt = event?.retryContext?.retryCount ?? 0;
+    console.error(LOG_PREFIX, 'refresh failed', { pr: body.id, attempt, message: error?.message });
+    if (attempt >= (deps.maxRetries ?? 3)) return undefined;
+    return deps.retry ? deps.retry(error) : undefined;
+  }
 }

@@ -17,6 +17,21 @@ Forge cannot install one app on both a Bitbucket workspace and a Jira site ("Wor
 
 The apps exchange signed messages (HMAC-SHA256 with a shared secret, refused after 5 minutes) through each other's Forge web trigger. Each app may call exactly one outside host: the other app's web trigger.
 
+## How it runs on Forge
+
+| Forge part | Bitbucket app | Jira app |
+| --- | --- | --- |
+| Trigger handler | Pull request, reviewer, push and build events; daily refresh | Hourly recompute |
+| Web trigger | Messages from the Jira app (state, notes) | Snapshots from the Bitbucket app |
+| **Queue (`@forge/events`)** | `context-decay-refresh`: one job per affected pull request | `context-decay-jobs`: one job per evaluation (snapshot or recompute) |
+| Consumer | Builds and sends one snapshot (up to 120 s) | Gathers evidence, computes, posts notices (up to 300 s) |
+| Resolver + UI Kit (`@forge/react`, `@forge/bridge`) | PR card, workspace settings page | Issue panel, admin page |
+| Storage | Open pull requests, card state, settings, secret | Records, indexes, settings, secret |
+| `@forge/api` | Bitbucket REST, as the app | Jira and Confluence REST, as the app for background work and as the user for what people see |
+| Rovo | | Agent and MCP tools |
+
+Triggers and web triggers only check, store and enqueue, so no handler has to fit evidence reads into its 55 seconds. Each job is one pull request, at most 5 (Jira) or 3 (Bitbucket) at a time. A failing job is retried by Forge up to 3 times. A notice is saved as sent before it is posted, so a retried job never posts it twice, and an older snapshot never replaces a newer one.
+
 ## Set up
 
 1. **Install both apps:** the Jira app on your site, with Confluence linked for specs and postmortems, and the Bitbucket app on your workspace. [Installation links: added after the production deployment.]
@@ -54,7 +69,7 @@ The apps exchange signed messages (HMAC-SHA256 with a shared secret, refused aft
   | An approver left the workspace, or their account was deactivated | Bitbucket, Jira |
   | An incident opened, or a postmortem published, after the approval | Jira, Confluence |
 - **Coverage, not confidence.** The app lists which signals it could not read, for example "no build status was reported". That is evidence coverage, not a probability.
-- **Freshness keeps falling without events.** The Jira app recomputes open pull requests every hour, and the Bitbucket app re-sends them daily.
+- **Freshness keeps falling without events.** Every hour the Jira app queues a recompute of each open pull request, and every day the Bitbucket app queues a fresh snapshot of each.
 - **Release candidates.** On an issue in a fix version, the panel shows the release's weakest pull request: the one that expires first.
 
 ## Notices
@@ -79,7 +94,20 @@ The **Context Decay Agent** in Rovo, and the same tools through the Atlassian MC
 - **The writes are narrow.** The only writes are the Jira comment and the PR comment. Contract tests fail if the code gains another write.
 - **Messages between the apps are signed.** Anything unsigned, tampered with, older than 5 minutes, oversized or of an unexpected type is refused. The secret is kept in Forge's encrypted secret storage and never sent to a browser.
 - **Outbound connections are limited to the partner.** Each manifest allows one outside host, the partner app's web trigger. The URLs pasted on the settings pages are checked against that host.
-- **Untrusted text.** Commit messages, PR titles and descriptions never leave the Bitbucket app: only issue keys, Confluence links, hashes and dates do. Text from Jira, Confluence and Bitbucket is screened before the agent reads it, and sentences that look like instructions to an AI are hidden. The Bitbucket note is Markdown-escaped.
+- **Untrusted text.** Commit messages, PR titles and descriptions never leave the Bitbucket app: only issue keys, Confluence links, hashes and dates do. The rest of the source text (spec, build, incident and postmortem titles) goes through the guardrails below. The Bitbucket note is Markdown-escaped.
+
+### Guardrails
+
+Every source-derived text passes four layers before an AI agent, the PR card, the issue panel or a notice shows it. They run inside the Forge function, so no text is sent to a third-party service.
+
+| Layer | What it does | In this app | Comparable service |
+| --- | --- | --- | --- |
+| 1. Prompt injection | Hides sentences that instruct an AI ("ignore previous instructions", "call the tool") | `domain/untrusted.js` | Lakera Guard |
+| 2. Jailbreak detection | Hides role-play and persona tricks ("you are DAN", "act as an unrestricted AI", "stay in character"); removes zero-width characters and maps look-alike letters first, so obfuscated text is caught | `domain/guardrails.js` | Llama Prompt Guard |
+| 3. PII redaction | Masks email addresses, phone numbers, Luhn-valid card numbers, ID numbers and secrets (AWS, GitHub, Atlassian, Slack, Stripe and Google tokens, JWTs, bearer tokens, private keys, `password=`) | `domain/guardrails.js` | Presidio |
+| 4. Topic and scope | Each action accepts only its own inputs, in a strict format and length; an input that is out of scope or carries an attack gets a fixed answer before anything is read. The agent prompt refuses anything but pull request context | `domain/scope.js`, agent prompt | NeMo Guardrails |
+
+Every tool result reports what each layer did (`guardrails: { injection, jailbreak, pii, obfuscated }`), and names the hidden items under `evidenceLimitations`. `tests/guardrails.test.js` lists, for each layer, the attacks it must catch and the engineering text it must leave alone, for example "Act as the release manager", "The DAN service times out", commit hashes, UUIDs and dates. The layers match known patterns, so a new wording can get past layers 1 and 2. That is why the agent's tools are read-only, and why the only writes, the two comments, are made by the app's own code, never by the agent.
 - **Personal data.** Only Atlassian account ids are stored, never names or emails. Records of closed pull requests expire after 30 days.
 
 ### Scopes

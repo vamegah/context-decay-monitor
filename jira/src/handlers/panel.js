@@ -12,6 +12,7 @@ import resolverPackage from '@forge/resolver';
 import { getIssueAsUser, issuesInVersionAsUser } from '../services/jira.js';
 import { recordsForIssue } from '../storage/records.js';
 import { toView } from '../domain/view.js';
+import { screenText } from '../domain/guardrails.js';
 import { LOG_PREFIX } from '../config.js';
 
 // @forge/resolver is CommonJS: under ES modules its class is on `.default`.
@@ -19,6 +20,12 @@ const Resolver = resolverPackage.default ?? resolverPackage;
 
 /** The real readers. */
 export const defaultDeps = Object.freeze({ getIssueAsUser, issuesInVersionAsUser, recordsForIssue });
+
+/** A view with its source-derived sentences screened (guardrails 1-3). */
+function screened(view) {
+  const text = (value) => (typeof value === 'string' ? screenText(value).text : value);
+  return { ...view, summary: text(view.summary), reasons: view.reasons.map((reason) => ({ ...reason, text: text(reason.text) })), factors: view.factors.map((factor) => ({ ...factor, text: text(factor.text) })) };
+}
 
 /** Most fix versions summarised per issue. */
 const MAX_VERSIONS = 3;
@@ -52,7 +59,7 @@ export function releaseSummary(version, views) {
 export async function issueContext(issueKey, deps = defaultDeps) {
   const issue = await deps.getIssueAsUser(issueKey);
   if (!issue) return { issueKey, visible: false, pullRequests: [], releases: [] };
-  const pullRequests = (await deps.recordsForIssue(issueKey)).map((record) => toView(record)).sort((a, b) => (a.hoursLeft ?? Infinity) - (b.hoursLeft ?? Infinity));
+  const pullRequests = (await deps.recordsForIssue(issueKey)).map((record) => screened(toView(record))).sort((a, b) => (a.hoursLeft ?? Infinity) - (b.hoursLeft ?? Infinity));
 
   const releases = [];
   for (const version of (issue.fields?.fixVersions || []).slice(0, MAX_VERSIONS)) {

@@ -8,8 +8,12 @@
  *   5. If the context expired for a new reason: comment on each linked Jira issue and ask the
  *      Bitbucket app to post a PR note. At most one notice per expiry, and per 24 hours.
  *
- * The same pipeline runs when the Bitbucket app sends a snapshot (web trigger) and in the
- * hourly recompute, so freshness keeps falling even when nothing happens on the PR.
+ * The same pipeline runs for a new snapshot from the Bitbucket app and for the hourly
+ * recompute, so freshness keeps falling even when nothing happens on the PR. Both run in the
+ * queue consumer (services/jobs.js): the web trigger and the scheduled trigger only enqueue.
+ *
+ * Jobs can be retried, so the notice is CLAIMED (saved as sent) before it is posted: a retry
+ * after a post sees the claim and never posts the same notice twice.
  *
  * Everything external is passed in (`deps`) so the pipeline is tested end to end with fakes.
  */
@@ -17,9 +21,10 @@ import { computeContext, findGo } from '../domain/decay.js';
 import { noticeLines, shouldNotify, toBitbucketMarkdown, toJiraAdf } from '../domain/notices.js';
 import { gatherEvidence } from './evidence.js';
 import { addComment } from './jira.js';
-import { getConfig, getRecord, getSecret, nextOpenBatch, recordKey, saveRecord } from '../storage/records.js';
+import { getConfig, getRecord, getSecret, openRecordKeys, recordKey, saveRecord } from '../storage/records.js';
+import { enqueue } from './jobs.js';
 import { noteMessage, sendToBitbucket, stateMessage } from './bitbucket-app.js';
-import { DEFAULT_BASE_HALF_LIFE_HOURS, LOG_PREFIX, RECOMPUTE_BATCH, RECOMPUTE_BUDGET_MS } from '../config.js';
+import { DEFAULT_BASE_HALF_LIFE_HOURS, LOG_PREFIX } from '../config.js';
 
 /** The real dependencies. */
 export const defaultDeps = Object.freeze({
@@ -29,7 +34,8 @@ export const defaultDeps = Object.freeze({
   getSecret,
   getRecord,
   saveRecord,
-  nextOpenBatch,
+  openRecordKeys,
+  enqueue,
   sendToBitbucket,
   now: () => new Date()
 });
@@ -130,6 +136,9 @@ export async function evaluateRecord(record, deps = defaultDeps) {
   // Notices.
   const decision = shouldNotify(result, record.notices || {}, now);
   if (decision.post) {
+    // Claim first: if this job is retried after posting, the claim stops a second notice.
+    updated.notices = { lastSignature: decision.signature, lastAt: now.toISOString(), jiraIssues: [], bitbucketNote: false, errors: [], pending: true };
+    await deps.saveRecord(updated);
     const lines = noticeLines(result, updated.pr, now);
     const commented = [];
     const failures = [];
@@ -147,7 +156,8 @@ export async function evaluateRecord(record, deps = defaultDeps) {
       lastAt: now.toISOString(),
       jiraIssues: commented,
       bitbucketNote: note.ok,
-      errors: [...failures, ...(note.ok ? [] : [note.error || 'PR note failed'])]
+      errors: [...failures, ...(note.ok ? [] : [note.error || 'PR note failed'])],
+      pending: false
     };
     console.log(LOG_PREFIX, 'expiry notice', { record: updated.key, issues: commented.length, note: note.ok });
   }
@@ -166,6 +176,11 @@ export async function processSnapshot(message, deps = defaultDeps) {
   const snapshot = cleanSnapshot(message);
   const key = recordKey(snapshot.pr);
   const previous = await deps.getRecord(key);
+  // Jobs can run out of order: never replace a newer snapshot with an older one.
+  if (previous?.snapshot?.sentAt && snapshot.sentAt && previous.snapshot.sentAt > snapshot.sentAt) {
+    console.log(LOG_PREFIX, 'older snapshot skipped', { key });
+    return previous;
+  }
   const record = {
     key,
     pr: snapshot.pr,
@@ -178,27 +193,46 @@ export async function processSnapshot(message, deps = defaultDeps) {
 }
 
 /**
- * The hourly recompute: the next batch of open records, within a time budget.
+ * Recompute one stored record (a queue job).
+ * @param {string} key Record key.
  * @param {object} [deps]
- * @returns {Promise<{evaluated: number, failed: number, skipped: number}>}
+ * @returns {Promise<object|null>} The record, or null when it no longer exists.
+ */
+export async function recomputeRecord(key, deps = defaultDeps) {
+  const record = await deps.getRecord(key);
+  if (!record?.snapshot) return null;
+  return evaluateRecord(record, deps);
+}
+
+/**
+ * The hourly recompute: one queue job per open pull request.
+ * @param {object} [deps]
+ * @returns {Promise<{enqueued: number}>}
  */
 export async function recomputeOpen(deps = defaultDeps) {
-  const started = Date.now();
-  const keys = await deps.nextOpenBatch(RECOMPUTE_BATCH);
-  let evaluated = 0;
-  let failed = 0;
-  for (const key of keys) {
-    if (Date.now() - started > RECOMPUTE_BUDGET_MS) break;
-    try {
-      const record = await deps.getRecord(key);
-      if (record?.snapshot) {
-        await evaluateRecord(record, deps);
-        evaluated += 1;
-      }
-    } catch (error) {
-      failed += 1;
-      console.error(LOG_PREFIX, 'recompute failed', { key, message: error?.message });
-    }
+  const keys = await deps.openRecordKeys();
+  const enqueued = await deps.enqueue(keys.map((key) => ({ kind: 'recompute', key })));
+  return { enqueued };
+}
+
+/**
+ * The queue consumer: run one job. A job that fails is retried by Forge up to MAX_RETRIES
+ * times (an InvocationError asks for the retry); after that it is logged and dropped.
+ * @param {{body: object, retryContext?: {retryCount: number}}} event The async event.
+ * @param {object} [deps]
+ * @returns {Promise<object|undefined>}
+ */
+export async function runJob(event, deps = defaultDeps) {
+  const body = event?.body || {};
+  try {
+    if (body.kind === 'snapshot') return { status: (await processSnapshot(body.snapshot, deps)).result?.status || null };
+    if (body.kind === 'recompute') return { status: (await recomputeRecord(String(body.key || ''), deps))?.result?.status || null };
+    console.warn(LOG_PREFIX, 'unknown job dropped', { kind: String(body.kind).slice(0, 30) });
+    return undefined;
+  } catch (error) {
+    const attempt = event?.retryContext?.retryCount ?? 0;
+    console.error(LOG_PREFIX, 'job failed', { kind: body.kind, attempt, message: error?.message });
+    if (attempt >= (deps.maxRetries ?? 3)) return undefined;
+    return deps.retry ? deps.retry(error) : undefined;
   }
-  return { evaluated, failed, skipped: keys.length - evaluated - failed };
 }

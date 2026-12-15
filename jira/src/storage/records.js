@@ -6,7 +6,6 @@
  *   ref:<workspace>:<repo>#<id>          maps a readable reference to the record key (lookups by slug)
  *   issue:<ISSUE-KEY>                    list of record keys linked to that Jira issue
  *   open-index                           list of record keys of open pull requests (hourly recompute)
- *   open-cursor                          where the hourly recompute continues next time
  *   config                               admin settings (base half-life, Bitbucket app URL)
  * Secret (kvs secret store, encrypted at rest, never returned to a browser):
  *   pairing-secret                       the HMAC secret shared with the Bitbucket app
@@ -23,7 +22,6 @@ import { prKey } from '../shared/protocol.js';
 export const SECRET_KEY = 'pairing-secret';
 const CONFIG_KEY = 'config';
 const OPEN_INDEX = 'open-index';
-const OPEN_CURSOR = 'open-cursor';
 
 
 /**
@@ -103,22 +101,6 @@ export async function recordsForIssue(issueKey, { store = kvs } = {}) {
     if (record) records.push(record);
   }
   return records;
-}
-
-/**
- * The next batch of open records for the hourly recompute, rotating through the index so every
- * record gets its turn even when there are more than one batch.
- * @param {number} size Batch size.
- * @returns {Promise<string[]>}
- */
-export async function nextOpenBatch(size, { store = kvs } = {}) {
-  const list = (await store.get(OPEN_INDEX)) || [];
-  if (!list.length) return [];
-  const start = Number((await store.get(OPEN_CURSOR)) || 0) % list.length;
-  const batch = [];
-  for (let i = 0; i < Math.min(size, list.length); i += 1) batch.push(list[(start + i) % list.length]);
-  await store.set(OPEN_CURSOR, (start + batch.length) % list.length);
-  return batch;
 }
 
 /** All open record keys (for list-expiring-context). */
