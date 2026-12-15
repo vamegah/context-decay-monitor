@@ -113,6 +113,12 @@ forge deploy --non-interactive -e development
 
 CI (`.github/workflows/ci.yml`) runs tests, coverage, lint and the dependency audit for both apps on every pull request. `TASKS.md` holds the plan, the decisions and the live test results.
 
+## Privacy and terms
+
+- [Privacy policy](PRIVACY.md)
+- [Terms of service](TERMS.md)
+- [Data handling](docs/data-handling.md): what each app reads, sends, writes and stores, and for how long
+
 ## Licence
 
 MIT. See [LICENSE](LICENSE).
