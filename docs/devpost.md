@@ -106,6 +106,6 @@ The **Context Decay Agent** turns stored, explained evidence into an answer to "
 
 The same three tools are exposed in a `rovo:mcp` module at `https://mcp.atlassian.com/forge/b6444f23-bf83-4a92-b2d3-229a8ab8f0e9`, so an IDE agent can ask, before a merge, whether the approval it is about to rely on is still fresh.
 
-- **Verified with direct MCP calls** on 2026-12-14: `initialize`, `tools/list` with all three tools, and `tools/call get-context-half-life` for MSD-23, which returned PR #5 `status: expired` with the spec reason. The `mcp-remote` bridge could not connect because the server rejected its first request with -32020 "Protocol or method header mismatch". That is recorded as a client and server protocol issue.
+- **Verified from Kiro** on 2026-12-15 through a small stdio bridge (`tools/cdm-mcp-bridge.mjs`): all three tools answered correctly. Before that, direct MCP calls on 2026-12-14: `initialize`, `tools/list` with all three tools, and `tools/call get-context-half-life` for MSD-23, which returned PR #5 `status: expired` with the spec reason. The `mcp-remote` bridge could not connect because the server rejected its first request with -32020 "Protocol or method header mismatch". That is recorded as a client and server protocol issue.
 - **Structured results.** Status, freshness, half-life, hours left, reasons with evidence links, factors with hours, coverage, and a `sourceText` note naming the fields that hold other people's text.
 - **The caller's permissions apply** through the Atlassian MCP server's sign-in, exactly as in Rovo.
