@@ -88,6 +88,23 @@ The **Context Decay Agent** in Rovo, and the same tools through the Atlassian MC
 | `explain-context-expiry` | Same | The above, plus the evidence timeline: "Why did this PR's context expire?" |
 | `list-expiring-context` | `projectKey`, optional `withinHours` (default 24) | The project's pull requests that expired or expire soon |
 
+### Connecting from Kiro or another stdio MCP client
+
+`mcp-remote` 0.18.x cannot connect: the Atlassian MCP server answers its first request with HTTP 400, JSON-RPC -32020 "Protocol or method header mismatch". `tools/cdm-mcp-bridge.mjs` is a small local stdio bridge that sends the same requests without the extra header.
+
+1. Sign in once with `npx -y mcp-remote https://mcp.atlassian.com/forge/b6444f23-bf83-4a92-b2d3-229a8ab8f0e9`. It saves the OAuth tokens even though it cannot connect, so close it when the browser tab says the sign-in worked.
+2. Add the bridge to your MCP client:
+
+   ```json
+   "context-decay": {
+     "command": "node",
+     "args": ["<repo>/tools/cdm-mcp-bridge.mjs"],
+     "env": { "NODE_OPTIONS": "--use-system-ca" }
+   }
+   ```
+
+The bridge reuses the saved tokens, refreshes them when they expire, and writes them back. It never logs a token. Clients that speak Streamable HTTP directly can use the endpoint URL instead.
+
 ## Security
 
 - **What people see follows their Jira permissions.** Records are app storage, written in the background. The panel, Rovo and MCP check the caller's Jira access first, as the caller, and show a pull request only if the caller can see a Jira issue linked to it. Otherwise the answer is "not found", the same as for a pull request that doesn't exist.
