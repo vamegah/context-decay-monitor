@@ -33,7 +33,6 @@ I wanted confidence that decays the way context does, with a reason for every po
   - a commit after the approval
   - a requested change
   - a linked spec edited after the approval
-  - a failed build **(show in the video first)**
   - a blocker reopened or added
   - dependency files changed on the target branch
   - an approver who left the workspace
