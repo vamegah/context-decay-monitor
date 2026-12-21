@@ -7,7 +7,7 @@ Draft text for the Codegeist 2026 submission form. It describes behaviour tested
 - **Bonus prizes entered:** Best Agents, Best app with Atlassian MCP
 - **Installation links:** both production links in the README set-up section (the Jira app on Jira and Confluence; the Bitbucket app on the workspace)
 - **Repository:** https://github.com/vamegah/context-decay-monitor
-- **Demo video:** [public YouTube link]
+- **Demo video:** https://youtu.be/H5jVvUAxGPQ
 
 ## Tagline (one line)
 
@@ -60,7 +60,7 @@ I wanted confidence that decays the way context does, with a reason for every po
   3. PII and secret redaction
   4. topic and scope checks on every action input
 
-  They apply to every agent and MCP result, the PR card, the issue panel and the notices **(show in the video first)**. No text is sent to a third-party guard service.
+  They apply to every agent and MCP result, the PR card, the issue panel and the notices. No text is sent to a third-party guard service.
 - **What does not leave Bitbucket.** Commit messages, PR titles and descriptions never leave the Bitbucket app. Only issue keys, Confluence links, hashes and dates do.
 - **Tested like a product.** 122 automated tests across the two apps, with a coverage floor, ESLint and manifest contract tests in GitHub Actions on every pull request. The contract tests fail if the code gains a write beyond the two comments, or a second outbound host.
 
